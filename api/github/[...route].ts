@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
 import { createCipheriv, createDecipheriv, randomBytes, hkdfSync } from 'node:crypto';
+import { handleAdvanced } from '../../lib/github/advanced';
 
 const { SUPABASE_URL, SUPABASE_SECRET_KEY, APP_URL } = process.env;
 if (!SUPABASE_URL || !SUPABASE_SECRET_KEY || !APP_URL) {
@@ -168,6 +169,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const fullName = String(req.query.repository || (req.body as any)?.repository || '');
     const rp = repoPath(fullName);
+
+    // Advanced Git Manager and Automation Center routes share the same
+    // authenticated account/token resolution as the original API.
+    if (route.startsWith('advanced/')) {
+      return await handleAdvanced(req, res, route.slice('advanced/'.length), token, rp);
+    }
     if (route === 'repository' && req.method === 'PATCH') {
       const body = req.body || {};
       const result = await gh(token, `/repos/${rp}`, 'PATCH', {
@@ -216,23 +223,74 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     if (route === 'files' && req.method === 'POST') {
       const body = req.body || {};
-      const branch = body.branch || undefined;
-      const ref = await gh(token, `/repos/${rp}/git/ref/heads/${encodeURIComponent(branch || 'main')}`);
+      const branch = String(body.branch || 'main');
+      if (!branch || branch.length > 240 || branch.startsWith('-') || branch.includes('..') || branch.includes(' ')) throw fail('A valid target branch is required.');
+      const ref = await gh(token, `/repos/${rp}/git/ref/heads/${encodeURIComponent(branch)}`);
       const commit = await gh(token, `/repos/${rp}/git/commits/${ref.data.object.sha}`);
       const baseTree = commit.data.tree.sha;
+      const files = Array.isArray(body.files) ? body.files : [];
+      const deletePaths = Array.isArray(body.deletePaths) ? body.deletePaths : [];
+      if (!files.length && !deletePaths.length) throw fail('No file changes were supplied.');
+      if (files.length + deletePaths.length > 100) throw fail('A single commit can contain at most 100 file changes.');
       const entries: any[] = [];
-      for (const f of (body.files || [])) {
-        const blob = await gh(token, `/repos/${rp}/git/blobs`, 'POST', { content: f.content, encoding: 'utf-8' });
-        entries.push({ path: f.path, mode: '100644', type: 'blob', sha: blob.data.sha });
+      const seen = new Set<string>();
+      const safeRepoPath = (value: unknown) => {
+        const valuePath = String(value || '');
+        if (!valuePath || valuePath.startsWith('/') || valuePath.split('/').some((part: string) => !part || part === '.' || part === '..')) {
+          throw fail('A valid repository-relative file path is required.');
+        }
+        if (valuePath.length > 500) throw fail('File path is too long.');
+        return valuePath;
+      };
+      const prepared = files.map((f: any) => {
+        const path = safeRepoPath(f.path);
+        if (seen.has(path)) throw fail(`Duplicate path in commit: ${path}`);
+        seen.add(path);
+        const isBase64 = f.encoding === 'base64';
+        const content = String(isBase64 ? (f.contentBase64 ?? f.content ?? '') : (f.content ?? ''));
+        if (content.length > 8_000_000) throw fail(`File is too large: ${path}`);
+        return { path, content, encoding: isBase64 ? 'base64' : 'utf-8', mode: f.mode };
+      });
+      // Limit concurrency to reduce latency without flooding GitHub's API.
+      for (let i = 0; i < prepared.length; i += 5) {
+        const batch = prepared.slice(i, i + 5);
+        const blobs = await Promise.all(batch.map(async (f: any) => {
+          const blob = await gh(token, `/repos/${rp}/git/blobs`, 'POST', { content: f.content, encoding: f.encoding });
+          return { path: f.path, mode: ['100644','100755','120000'].includes(String(f.mode)) ? String(f.mode) : '100644', type: 'blob', sha: blob.data.sha };
+        }));
+        entries.push(...blobs);
       }
-      if (!entries.length) throw fail('No files were supplied.');
+      for (const rawPath of deletePaths) {
+        const path = safeRepoPath(rawPath);
+        if (seen.has(path)) throw fail(`A path cannot be uploaded and deleted in the same commit: ${path}`);
+        seen.add(path);
+        entries.push({ path, mode: '100644', type: 'blob', sha: null });
+      }
       const tree = await gh(token, `/repos/${rp}/git/trees`, 'POST', { base_tree: baseTree, tree: entries });
       const next = await gh(token, `/repos/${rp}/git/commits`, 'POST', {
-        message: body.message || 'Update files via GitHub Control Center',
+        message: String(body.message || 'Update files via GitHub Control Center').slice(0, 500),
         tree: tree.data.sha, parents: [ref.data.object.sha]
       });
-      await gh(token, `/repos/${rp}/git/refs/heads/${encodeURIComponent(branch || 'main')}`, 'PATCH', { sha: next.data.sha, force: false });
+      await gh(token, `/repos/${rp}/git/refs/heads/${encodeURIComponent(branch)}`, 'PATCH', { sha: next.data.sha, force: false });
       return res.json({ ok: true, commit: next.data.sha, count: entries.length });
+    }
+
+    if (route === 'blob' && req.method === 'GET') {
+      const sha = String(req.query.sha || '');
+      if (!/^[a-f0-9]{40}$/i.test(sha)) throw fail('A valid Git blob SHA is required.');
+      const result = await gh(token, `/repos/${rp}/git/blobs/${sha}`);
+      return res.json({ blob: { sha: result.data.sha, encoding: result.data.encoding, content: result.data.content } });
+    }
+
+    if (route === 'tree' && req.method === 'GET') {
+      const branch = String(req.query.ref || 'main');
+      const ref = await gh(token, `/repos/${rp}/git/ref/heads/${encodeURIComponent(branch)}`);
+      const commit = await gh(token, `/repos/${rp}/git/commits/${ref.data.object.sha}`);
+      const tree = await gh(token, `/repos/${rp}/git/trees/${commit.data.tree.sha}?recursive=1`);
+      if (tree.data.truncated) throw fail('Repository tree is too large to safely perform this folder operation.', 413);
+      return res.json({ tree: (tree.data.tree || []).filter((item: any) => item.type === 'blob' || item.type === 'commit').map((item: any) => ({
+        path: item.path, sha: item.sha, size: item.size, type: item.type, mode: item.mode
+      })) });
     }
 
     return res.status(404).json({ error: 'API route not found.', route, method: req.method });
