@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
 import { createCipheriv, createDecipheriv, randomBytes, hkdfSync } from 'node:crypto';
-import { handleAdvanced } from '../../lib/github/advanced';
+import { handleAdvanced } from '../../lib/github/advanced.js';
 
 const { SUPABASE_URL, SUPABASE_SECRET_KEY, APP_URL } = process.env;
 if (!SUPABASE_URL || !SUPABASE_SECRET_KEY || !APP_URL) {
