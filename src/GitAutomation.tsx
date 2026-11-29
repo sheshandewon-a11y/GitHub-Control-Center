@@ -9,6 +9,7 @@ type Props = {
   branch: string;
   request: RequestFn;
   onBranchChange: (branch: string) => void;
+  onBranchesChange?: (branches: string[]) => void;
   onNotice: (message: string) => void;
 };
 
@@ -17,7 +18,7 @@ const send = (method: string, body: unknown): RequestInit => ({
 });
 const esc = (v: string) => encodeURIComponent(v);
 
-export default function GitAutomation({ section, accountId, repository, branch, request, onBranchChange, onNotice }: Props) {
+export default function GitAutomation({ section, accountId, repository, branch, request, onBranchChange, onBranchesChange, onNotice }: Props) {
   const [branches, setBranches] = useState<any[]>([]);
   const [commits, setCommits] = useState<any[]>([]);
   const [workflows, setWorkflows] = useState<any[]>([]);
@@ -46,9 +47,13 @@ export default function GitAutomation({ section, accountId, repository, branch, 
           request(endpoint(`git/commits?sha=${esc(branch)}`))
         ]);
         setBranches(b.branches || []);
+        onBranchesChange?.((b.branches || []).map((item: any) => item.name));
         setCommits(c.commits || []);
-        if (!base && b.branches?.[0]) setBase(b.branches[0].name);
-        if (!head && b.branches?.[0]) setHead(b.branches[0].name);
+        if (b.branches?.length) {
+          if (!b.branches.some((item: any) => item.name === from)) setFrom(b.branches.find((item: any) => item.name === branch)?.name || b.branches[0].name);
+          if (!b.branches.some((item: any) => item.name === base)) setBase(b.branches[0].name);
+          if (!b.branches.some((item: any) => item.name === head)) setHead(b.branches.find((item: any) => item.name === branch)?.name || b.branches[0].name);
+        }
       } else {
         const [w, a] = await Promise.all([
           request(endpoint('automation/workflows')),
@@ -83,7 +88,7 @@ export default function GitAutomation({ section, accountId, repository, branch, 
     if (!window.confirm(`Delete branch "${name}"? This cannot be undone from this console.`)) return;
     try {
       await request(endpoint(`git/branches?name=${esc(name)}`), { method: 'DELETE' });
-      if (branch === name) onBranchChange('main');
+      if (branch === name) onBranchChange(branches.find(item => item.name !== name)?.name || 'main');
       onNotice(`Branch ${name} deleted.`); await load();
     } catch (e: any) { onNotice(e.message); }
   }
@@ -131,8 +136,11 @@ export default function GitAutomation({ section, accountId, repository, branch, 
   }
   function withSchedule(yaml: string, expression: string) {
     const lines = yaml.replace(/\r\n/g, '\n').split('\n');
-    const onIndex = lines.findIndex(line => /^on\s*:\s*(#.*)?$/.test(line));
+    const onIndex = lines.findIndex(line => /^on\s*:/.test(line));
     if (onIndex < 0) return `on:\n  schedule:\n    - cron: '${expression}'\n  workflow_dispatch:\n${yaml}`;
+    if (!/^on\s*:\s*(#.*)?$/.test(lines[onIndex])) {
+      throw new Error('This workflow uses an inline "on" value. Edit its triggers manually before applying a schedule.');
+    }
     let end = onIndex + 1;
     while (end < lines.length && (lines[end].trim() === '' || /^\s/.test(lines[end]))) end++;
     const block = lines.slice(onIndex + 1, end);
@@ -140,9 +148,11 @@ export default function GitAutomation({ section, accountId, repository, branch, 
     for (let i = 0; i < block.length; i++) {
       if (/^  schedule\s*:/.test(block[i])) {
         i++;
-        while (i < block.length && (/^    /.test(block[i]) || lines[onIndex + 1 + i]?.trim() === '')) i++;
+        while (i < block.length && !/^  [A-Za-z0-9_-]+\s*:/.test(block[i])) i++;
         i--;
-      } else kept.push(block[i]);
+      } else {
+        kept.push(block[i]);
+      }
     }
     if (!kept.some(line => /^  workflow_dispatch\s*:/.test(line))) kept.push('  workflow_dispatch:');
     kept.push('  schedule:', `    - cron: '${expression}'`);
@@ -150,7 +160,7 @@ export default function GitAutomation({ section, accountId, repository, branch, 
   }
   async function applySchedule() {
     if (!workflowPath || !workflowYaml) return;
-    if (!/^[0-9*/, -]+$/.test(cron)) { onNotice('Enter a valid cron expression.'); return; }
+    if (!/^[0-9*/, -]+$/.test(cron) || cron.trim().split(/\s+/).length !== 5) { onNotice('Enter a valid five-field cron expression.'); return; }
     try {
       const updated = withSchedule(workflowYaml, cron);
       await request(`/api/github/advanced/automation/workflow-file${query}`, send('PUT', {
@@ -186,8 +196,8 @@ export default function GitAutomation({ section, accountId, repository, branch, 
       <div className="ga-section">
         <h4><GitCompare size={16}/> Compare and merge branches</h4>
         <div className="ga-create">
-          <select value={base} onChange={e => setBase(e.target.value)}>{branches.map(b => <option key={b.name} value={b.name}>{b.name} (base)</option>)}</select>
-          <select value={head} onChange={e => setHead(e.target.value)}>{branches.map(b => <option key={b.name} value={b.name}>{b.name} (compare)</option>)}</select>
+          <select value={base} onChange={e => {setBase(e.target.value);setCompare(null);}}>{branches.map(b => <option key={b.name} value={b.name}>{b.name} (base)</option>)}</select>
+          <select value={head} onChange={e => {setHead(e.target.value);setCompare(null);}}>{branches.map(b => <option key={b.name} value={b.name}>{b.name} (compare)</option>)}</select>
           <button className="secondary" onClick={compareBranches}>Compare</button>
           <button className="primary" onClick={mergeBranches} disabled={!compare || compare.status === 'behind' || compare.status === 'identical'}>Merge</button>
         </div>
@@ -240,7 +250,7 @@ export default function GitAutomation({ section, accountId, repository, branch, 
         <h4><ActivityIcon/> Recent workflow runs</h4>
         {runs.map(r => <div className="data-row" key={r.id}>
           <div><b>{r.name || r.display_title}</b><small>{r.status} · {r.conclusion || 'in progress'} · #{r.run_number}</small></div>
-          {r.status === 'in_progress' ? <button className="danger" onClick={() => runAction(String(r.id), 'cancel')}><XCircle size={13}/> Cancel</button> : <button className="secondary" onClick={() => runAction(String(r.id), 'rerun')}><RefreshCw size={13}/> Rerun</button>}
+          {['in_progress','queued'].includes(r.status) ? <button className="danger" onClick={() => runAction(String(r.id), 'cancel')}><XCircle size={13}/> Cancel</button> : <button className="secondary" onClick={() => runAction(String(r.id), 'rerun')}><RefreshCw size={13}/> Rerun</button>}
           {r.html_url && <a href={r.html_url} target="_blank" rel="noreferrer">Logs</a>}
         </div>)}
         {!runs.length && <p className="ga-muted">No workflow runs found.</p>}

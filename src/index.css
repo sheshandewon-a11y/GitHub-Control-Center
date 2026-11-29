@@ -23,3 +23,16 @@
 .hamb,.mobile-x{display:none}
 @media(max-width:1000px){.sidebar{width:230px}.content{padding:25px}.hero-orbit{right:5%;opacity:.6}}
 @media(max-width:760px){.sidebar{position:fixed;z-index:20;inset:0 auto 0 0;width:270px;transform:translateX(-105%);transition:.25s;box-shadow:20px 0 50px #0008}.sidebar.open{transform:translateX(0)}.mobile-x,.hamb{display:inline-flex}.main header{padding:0 15px}.content{padding:20px 14px}.heading{align-items:flex-start;flex-direction:column}.actions{width:100%}.actions button{flex:1}.hero{padding:23px;min-height:250px}.hero h2{font-size:29px}.hero-orbit{right:-65px;opacity:.2}.metrics{grid-template-columns:repeat(2,1fr)}.panel-head{align-items:flex-start;flex-wrap:wrap}.tools{width:100%;flex-wrap:wrap}.tools select{max-width:48%}.account{flex-wrap:wrap}.account>div{min-width:calc(100% - 55px)}.account a{margin-left:40px}.page-foot{flex-direction:column;gap:8px}.right{font-size:0}.right button{font-size:initial}.file-toolbar{flex-wrap:wrap}.upload-btn{padding:8px}.modal{padding:22px}}
+
+/* Folder management + advanced modules */
+.file-entry-wrap{display:flex;align-items:center;gap:6px;border-bottom:1px solid #202b36}
+.file-entry-wrap .file-entry{flex:1;min-width:0;border-bottom:0}
+.file-action{display:grid;place-items:center;width:32px;height:32px;flex:0 0 32px;border:1px solid #2b3b49;border-radius:7px;background:#101a25;color:#9fb3c1;cursor:pointer}
+.file-action:hover{border-color:#70d9df;color:#70d9df}
+.file-action.danger-icon:hover{border-color:#e06d78;color:#ff8790}
+.file-toolbar select{max-width:190px;background:#111c27;color:#b9cbd5;border:1px solid #30434f;border-radius:6px;padding:8px;font-size:10px}
+.advanced-module>.panel-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:16px 18px;background:#101923;border:1px solid #263743;border-radius:10px;margin-bottom:12px}
+.advanced-module>.panel-head .tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.advanced-module>.panel-head select{min-width:150px;background:#111c27;color:#b9cbd5;border:1px solid #30434f;border-radius:6px;padding:9px;font-size:10px}
+@media(max-width:760px){.file-toolbar select{max-width:100%;width:100%}.file-action{width:30px;flex-basis:30px}.advanced-module>.panel-head{align-items:stretch;flex-direction:column}.advanced-module>.panel-head .tools>*{width:100%}}
+.file-toolbar{flex-wrap:wrap}.crumb{background:transparent;border:0;padding:0;font:inherit;color:#8ceaf0}.crumb-part{display:inline-flex;align-items:center;gap:4px}
