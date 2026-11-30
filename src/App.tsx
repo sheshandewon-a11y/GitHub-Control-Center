@@ -56,6 +56,8 @@ export default function App() {
   const [currentFile,setCurrentFile] = useState('');
   const [zipBusy,setZipBusy] = useState(false);
   const [zipMode,setZipMode] = useState<'auto'|'keep'|'strip'>('auto');
+  const [zipFile,setZipFile] = useState<File|null>(null);
+  const [zipPreview,setZipPreview] = useState<{files:number;folders:number;paths:string[];root:string|null}|null>(null);
 
   useEffect(()=>{
     supabase.auth.getSession().then(({data})=>{setSession(data.session);setBoot(false)});
@@ -166,6 +168,29 @@ export default function App() {
       setModal(null); setNotice('File committed successfully.'); await loadFiles(folder);
     } catch(e:any){setNotice(e.message)}
   }
+  async function buildZipPreview(file:File, mode: 'auto'|'keep'|'strip' = zipMode) {
+    try {
+      const zip=await JSZip.loadAsync(file, { checkCRC32:true });
+      const all=Object.values(zip.files);
+      if(all.length>2000) throw new Error('This ZIP contains too many entries. Split it into smaller ZIP files.');
+      const paths=all.map(f=>f.name.replace(/^\/+/, '').replace(/\\/g,'/').replace(/\/+$/,'')).filter(Boolean);
+      const firstParts=paths.map(p=>p.split('/')[0]).filter(Boolean);
+      const oneRoot=paths.length>0 && firstParts.every(p=>p===firstParts[0]) && paths.some(p=>p.includes('/')) && paths.every(p=>p===firstParts[0]||p.startsWith(`${firstParts[0]}/`));
+      const stripRoot=mode==='strip' ? oneRoot : mode==='keep' ? false : oneRoot;
+      const clean=(raw:string)=>{let p=raw.replace(/^\/+/, '').replace(/\\/g,'/'); if(stripRoot && oneRoot) p=p.slice(firstParts[0].length+1); return p.replace(/\/+$/,'');};
+      const files=all.filter(f=>!f.dir).map(f=>clean(f.name)).filter(Boolean);
+      const folders=all.filter(f=>f.dir).map(f=>clean(f.name)).filter(Boolean);
+      setZipPreview({files:files.length,folders:folders.length,paths:[...folders.slice(0,8).map(p=>p+'/'),...files.slice(0,12)],root:oneRoot?firstParts[0]:null});
+    } catch(e:any) { setZipFile(null); setZipPreview(null); setNotice(`Could not read ZIP: ${e.message}`); }
+  }
+
+  async function selectZip(file?:File) {
+    if(!file) return;
+    if(!selected || !repo) { setNotice('Choose a GitHub account and repository before selecting a ZIP.'); return; }
+    setZipFile(file); setZipPreview(null); setNotice('');
+    await buildZipPreview(file, zipMode);
+  }
+
   async function uploadZip(file?:File) {
     if(!file||!selected||!repo) return;
     setZipBusy(true); setNotice('');
@@ -229,6 +254,7 @@ export default function App() {
         completedBatches++;
       }
       setNotice(`${filesToCommit.length} files uploaded. ${stripRoot?'The single outer folder was removed.':'Folder structure was preserved.'} Binary files are supported.`);
+      setZipFile(null); setZipPreview(null);
       await loadFiles(folder);
     } catch(e:any){setNotice(`${e.message}${completedBatches?` Partial upload: ${completedBatches} batch(es) were committed; inspect the repository before retrying.`:''}`)}
     finally{setZipBusy(false)}
@@ -362,8 +388,13 @@ export default function App() {
           {busy?<Empty text="Loading GitHub data…"/>:
           section==='Repositories'?<>{rows.map((r:Repo)=><div className="data-row" key={r.id}><div><b>{r.full_name}</b><small>{r.description||'No description'} · {r.private?'Private':'Public'} · {r.language||'No language'} {r.archived?'· Archived':''}</small></div><button className="secondary" onClick={()=>{setRepo(r.full_name);setForm({name:r.name,description:r.description||'',private:r.private,path:'',content:'',message:'Update repository'});setModal('editRepo')}}>Edit</button><a href={r.html_url} target="_blank" rel="noreferrer">Open <ExternalLink size={12}/></a></div>)}{!rows.length&&<Empty text="No repositories found for this account."/>}</>:
           section==='File manager'?<div className="file-manager">
-            <div className="file-toolbar"><button className="crumb" onClick={()=>loadFiles('')}>ROOT</button>{folder.split('/').filter(Boolean).map((part,index,parts)=>{const path=parts.slice(0,index+1).join('/');return <span className="crumb-part" key={path}><ChevronRight size={13}/><button className="crumb" onClick={()=>loadFiles(path)}>{part}</button></span>})}<span className="grow"/><select aria-label="Target branch" value={branch} onChange={e=>setBranch(e.target.value)}>{branchOptions.map(name=><option key={name} value={name}>{name}</option>)}</select><select aria-label="ZIP root folder handling" value={zipMode} onChange={e=>setZipMode(e.target.value as any)} title="How to handle a single outer ZIP folder"><option value="auto">Auto folder handling</option><option value="keep">Keep ZIP root folder</option><option value="strip">Remove ZIP root folder</option></select><label className="upload-btn"><Upload size={14}/>{zipBusy?'Uploading…':'Upload ZIP'}<input type="file" accept=".zip,application/zip" disabled={zipBusy||!repo} onChange={e=>{const file=e.target.files?.[0];e.target.value='';void uploadZip(file);}}/></label><button className="secondary" onClick={createFolder}><FolderPlus size={14}/> New folder</button><button className="primary" onClick={()=>{setCurrentFile('');setForm({name:'',description:'',private:true,path:folder?folder+'/':'',content:'',message:'Add file'});setModal('file')}}><FilePlus2 size={14}/> New file</button></div>
-            {fileEntries.map(f=><div className="file-entry-wrap" key={f.path}><button className="file-entry" onClick={()=>f.type==='dir'?loadFiles(f.path):openFile(f.path)}>{f.type==='dir'?<Folder size={16}/>:<FileIcon size={16}/>}<span>{f.name}</span><small>{f.type==='dir'?'Folder':`${Math.max(1,Math.round((f.size||0)/1024))} KB`}</small><ChevronRight size={13}/></button><button className="file-action" title="Rename or move" onClick={()=>moveEntry(f)}><FilePenLine size={14}/></button><button className="file-action danger-icon" title="Delete" onClick={()=>deleteEntry(f)}><Trash2 size={14}/></button></div>)}
+            <div className="file-toolbar"><button className="crumb" onClick={()=>loadFiles('')}>ROOT</button>{folder.split('/').filter(Boolean).map((part,index,parts)=>{const path=parts.slice(0,index+1).join('/');return <span className="crumb-part" key={path}><ChevronRight size={13}/><button className="crumb" onClick={()=>loadFiles(path)}>{part}</button></span>})}<span className="grow"/><select aria-label="Target branch" value={branch} onChange={e=>setBranch(e.target.value)}>{branchOptions.map(name=><option key={name} value={name}>{name}</option>)}</select><select aria-label="ZIP root folder handling" value={zipMode} onChange={e=>{const mode=e.target.value as 'auto'|'keep'|'strip';setZipMode(mode);if(zipFile)void buildZipPreview(zipFile,mode);}} title="How to handle a single outer ZIP folder"><option value="auto">Auto folder handling</option><option value="keep">Keep ZIP root folder</option><option value="strip">Remove ZIP root folder</option></select><label className="upload-btn"><Upload size={14}/>{zipBusy?'Uploading…':'Upload ZIP'}<input type="file" accept=".zip,application/zip" disabled={zipBusy||!repo} onChange={e=>{const file=e.target.files?.[0];e.target.value='';void selectZip(file);}}/></label><button className="secondary" onClick={createFolder}><FolderPlus size={14}/> New folder</button><button className="primary" onClick={()=>{setCurrentFile('');setForm({name:'',description:'',private:true,path:folder?folder+'/':'',content:'',message:'Add file'});setModal('file')}}><FilePlus2 size={14}/> New file</button></div>
+            {zipFile&&<div className="zip-preview">
+             <div className="zip-preview-head"><div><small>ZIP READY TO UPLOAD</small><b>{zipFile.name}</b><span>{(zipFile.size/1024/1024).toFixed(2)} MB · {zipPreview?`${zipPreview.files} files, ${zipPreview.folders} folders`:'Reading archive…'}</span></div><button className="file-action" title="Cancel ZIP selection" onClick={()=>{setZipFile(null);setZipPreview(null);}} disabled={zipBusy}><X size={16}/></button></div>
+             {zipPreview&&<><div className="zip-preview-list">{zipPreview.root&&<small>Detected root folder: <b>{zipPreview.root}/</b></small>}{zipPreview.paths.map(path=><code key={path}>{path}</code>)}{zipPreview.paths.length===0&&<small>No files found in this archive.</small>}</div>
+             <div className="zip-preview-actions"><button className="secondary" onClick={()=>{setZipFile(null);setZipPreview(null);}} disabled={zipBusy}>Cancel</button><button className="primary" onClick={()=>void uploadZip(zipFile)} disabled={zipBusy||!selected||!repo||zipPreview.files+zipPreview.folders===0}>{zipBusy?<><LoaderCircle size={14} className="spin"/> Uploading…</>:<><Upload size={14}/> Upload to GitHub</>}</button></div></>}
+           </div>}
+           {fileEntries.map(f=><div className="file-entry-wrap" key={f.path}><button className="file-entry" onClick={()=>f.type==='dir'?loadFiles(f.path):openFile(f.path)}>{f.type==='dir'?<Folder size={16}/>:<FileIcon size={16}/>}<span>{f.name}</span><small>{f.type==='dir'?'Folder':`${Math.max(1,Math.round((f.size||0)/1024))} KB`}</small><ChevronRight size={13}/></button><button className="file-action" title="Rename or move" onClick={()=>moveEntry(f)}><FilePenLine size={14}/></button><button className="file-action danger-icon" title="Delete" onClick={()=>deleteEntry(f)}><Trash2 size={14}/></button></div>)}
             {!fileEntries.length&&<Empty text="This folder is empty, or select a repository to browse its files."/>}
           </div>:
           section==='Branches'?<>{rows.map((r:any)=><div className="data-row" key={r.name}><div><b>{r.name}</b><small>{r.protected?'Protected':'Unprotected'} · {r.commitSha?.slice(0,10)}</small></div></div>)}{!rows.length&&<Empty text="Choose a repository to view branches."/>}</>:
